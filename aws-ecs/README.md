@@ -8,7 +8,7 @@ running there are no servers running.
 
 ```hcl
 module "codepress_agents" {
-  source      = "github.com/quantfive/terraform-codepress-runner-pool//aws-ecs?ref=v1.0.0"
+  source      = "github.com/quantfive/terraform-codepress-runner-pool//aws-ecs?ref=v1.1.0"
   external_id = "cpx_..." # Settings > Computers > Your cloud
   subnet_ids  = ["subnet-aaaa", "subnet-bbbb"]
   max_servers = 4

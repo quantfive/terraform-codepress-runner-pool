@@ -1,0 +1,102 @@
+#!/bin/bash
+# Startup script of a CodePress runner pool server (Ubuntu 24.04 LTS on
+# Compute Engine). The guest agent runs it on every boot.
+#
+# It only writes and starts codepress-join.service, so nothing that can fail
+# runs before the retrying unit exists. The unit prepares the data disk, reads
+# the join key from Secret Manager and runs host-bootstrap.sh, and retries all
+# of it every 30 seconds until the server has joined: a slow disk, a Secret
+# Manager grant that has not reached the server yet or a network blip only
+# delays the join. Once joined, the Terminal service drains and leaves when the
+# server shuts down, and joins again with the same key when a later boot finds
+# it retired.
+set -euo pipefail
+exec >>/var/log/codepress-startup.log 2>&1
+echo "codepress: startup $(date -u +%FT%TZ)"
+install -d -m 0755 /usr/local/sbin
+
+cat > /usr/local/sbin/codepress-data-disk <<'EOF'
+#!/bin/bash
+# Formats the data disk on first use and mounts it at /var/lib/codepress-host.
+# Safe to repeat; fails (and the unit retries) while the disk is not there.
+set -euo pipefail
+data_dir=/var/lib/codepress-host
+label=codepress
+link=/dev/disk/by-id/google-${data_device_name}
+mkdir -p "$data_dir"
+if ! mountpoint -q "$data_dir"; then
+  [ -b "$link" ] || { echo "codepress: the data disk $link is not attached yet" >&2; exit 1; }
+  device="$(readlink -f "$link")"
+  blkid "$device" >/dev/null 2>&1 || mkfs.ext4 -q -F -m 0 -L "$label" "$device"
+  mount -o noatime,discard "$device" "$data_dir"
+fi
+grep -q "^LABEL=$label " /etc/fstab ||
+  echo "LABEL=$label $data_dir ext4 defaults,noatime,discard,nofail 0 2" >> /etc/fstab
+chmod 0700 "$data_dir"
+EOF
+chmod 0700 /usr/local/sbin/codepress-data-disk
+
+cat > /usr/local/sbin/codepress-join <<'EOF'
+#!/bin/bash
+# Reads the join key from Secret Manager into a root-only file on tmpfs, runs
+# host-bootstrap.sh with it, and removes the file. Never prints the key.
+set -euo pipefail
+umask 077
+metadata="http://metadata.google.internal/computeMetadata/v1"
+key_dir=/run/codepress
+key_file="$key_dir/join-key"
+work="$(mktemp -d)"
+cleanup() { rm -f "$key_file"; rm -rf "$work"; }
+trap cleanup EXIT
+
+install -d -m 0700 "$key_dir"
+# The host runtime's Node needs libatomic, which Ubuntu 24.04 images lack and
+# today's CodePress release does not yet bring along (quantfive/codepress#28150).
+if ! dpkg -s libatomic1 >/dev/null 2>&1; then
+  export DEBIAN_FRONTEND=noninteractive
+  apt-get install -y -q libatomic1 || { apt-get update -q && apt-get install -y -q libatomic1; }
+fi
+curl -fsS -m 10 -H "Metadata-Flavor: Google" \
+  "$metadata/instance/service-accounts/default/token" -o "$work/token.json"
+token="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["access_token"])' "$work/token.json")"
+curl -fsS -m 20 -H "Authorization: Bearer $token" \
+  "https://secretmanager.googleapis.com/v1/${secret_name}/versions/latest:access" -o "$work/secret.json"
+python3 -c '
+import base64, json, sys
+key = base64.b64decode(json.load(open(sys.argv[1]))["payload"]["data"]).decode().strip()
+with open(sys.argv[2], "w") as out:
+    out.write(key)
+' "$work/secret.json" "$key_file"
+chmod 0600 "$key_file"
+
+curl --proto '=https' --tlsv1.2 -fsSL -m 60 "${bootstrap_url}" -o "$work/host-bootstrap.sh"
+sh "$work/host-bootstrap.sh" --join-key-file "$key_file" \
+  --api-base "${api_base}" --data-dir /var/lib/codepress-host
+EOF
+chmod 0700 /usr/local/sbin/codepress-join
+
+cat > /etc/systemd/system/codepress-join.service <<'EOF'
+[Unit]
+Description=Join this server to the CodePress runner pool
+Wants=network-online.target
+After=network-online.target
+StartLimitIntervalSec=0
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStartPre=/usr/local/sbin/codepress-data-disk
+ExecStart=/usr/local/sbin/codepress-join
+Restart=on-failure
+RestartSec=30
+TimeoutStartSec=900
+StandardOutput=append:/var/log/codepress-join.log
+StandardError=append:/var/log/codepress-join.log
+
+[Install]
+WantedBy=multi-user.target
+EOF
+systemctl daemon-reload
+systemctl enable codepress-join.service
+systemctl start --no-block codepress-join.service
+echo "codepress: startup done"

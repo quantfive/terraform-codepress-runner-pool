@@ -14,5 +14,5 @@ locals {
   # github.com/quantfive/terraform-codepress-runner-pool, written to the ECS
   # cluster's codepress:module-version tag and to the connection output, and
   # listed in ../CHANGELOG.md. CI fails a release tag that does not match.
-  module_version = "1.0.0"
+  module_version = "1.1.0"
 }

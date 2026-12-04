@@ -1,0 +1,59 @@
+#cloud-config
+# Joins this Linux server to your CodePress runner pool. Use it for any Linux
+# x64 server with KVM (/dev/kvm) that you keep running: a dedicated server,
+# such as a Hetzner AX or EX, or one on your own premises. Cloud VMs without
+# nested virtualization, such as Hetzner Cloud's, cannot run sessions.
+#
+# Replace the content below with your join key (cpj_...), from
+# Settings > Computers > Your cloud > Any Linux server, or copy the whole file
+# from that screen with the key filled in. The key goes in a root-only file and
+# reaches the CodePress CLI on stdin, never as a command-line argument.
+#
+# On first boot the server installs the signed CodePress CLI and joins. The
+# join runs in codepress-join.service, which retries every 30 seconds until it
+# succeeds, so a download or install that fails at first boot only delays it;
+# its output is in `journalctl -u codepress-join`. The server stays on. When it
+# shuts down it takes no new sessions, waits up to 10 minutes for running ones
+# to finish, and leaves the pool; at the next boot it joins again with the same
+# key. Revoking the key in Settings stops new joins with it; remove a server
+# that already joined from Settings > Computers.
+#
+# The join script installs libatomic1 first, with the join's retries: the
+# CodePress host runtime needs it, and Ubuntu 24.04 images lack it until a
+# CodePress release brings its own copy (quantfive/codepress#28150). On a
+# distribution without apt-get, install libatomic yourself.
+write_files:
+  - path: /etc/codepress/join-key
+    permissions: "0600"
+    owner: root:root
+    content: "cpj_REPLACE_WITH_YOUR_JOIN_KEY"
+  - path: /usr/local/sbin/codepress-join
+    permissions: "0700"
+    content: |
+      #!/bin/sh
+      set -eu
+      if command -v apt-get >/dev/null && ! dpkg -s libatomic1 >/dev/null 2>&1; then
+        export DEBIAN_FRONTEND=noninteractive
+        apt-get install -y -q libatomic1 || { apt-get update -q && apt-get install -y -q libatomic1; }
+      fi
+      curl --proto '=https' --tlsv1.2 -fsSL -m 60 -o /run/codepress-host-bootstrap.sh https://codepress.dev/terminal/host-bootstrap.sh
+      exec sh /run/codepress-host-bootstrap.sh --join-key-file /etc/codepress/join-key
+  - path: /etc/systemd/system/codepress-join.service
+    content: |
+      [Unit]
+      Description=Join this server to the CodePress runner pool
+      Wants=network-online.target
+      After=network-online.target
+      StartLimitIntervalSec=0
+      [Service]
+      Type=oneshot
+      RemainAfterExit=yes
+      ExecStart=/usr/local/sbin/codepress-join
+      Restart=on-failure
+      RestartSec=30
+      TimeoutStartSec=900
+      [Install]
+      WantedBy=multi-user.target
+runcmd:
+  - systemctl daemon-reload
+  - systemctl enable --now --no-block codepress-join.service

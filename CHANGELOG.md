@@ -11,6 +11,21 @@ To update, change `?ref=v<version>` in your module's `source`, then run
 version from your ECS cluster's `codepress:module-version` tag at its next
 check; you do not paste the connection again.
 
+## 1.1.0
+
+Optional for `aws-ecs`: nothing in it changes except its version number.
+
+- `gcp`: a new module for Google Cloud. It makes a managed instance group of
+  Intel N2 or C3 servers with nested virtualization that starts at zero
+  servers, and a scaler (a Cloud Run function that Cloud Scheduler runs every
+  minute) that sets the group's size from CodePress demand, never above
+  `max_servers`. The servers read your join key from Secret Manager and accept
+  no inbound connections. An AMD or Arm `machine_type` fails at `terraform
+  plan`.
+- `cloud-init/generic.yaml`: a cloud-init file that joins any Linux server
+  with KVM (a dedicated or on-premises server) to your runner pool with a join
+  key. Such a server stays on.
+
 ## 1.0.0
 
 First release. Required for running CodePress agent sessions in your AWS
