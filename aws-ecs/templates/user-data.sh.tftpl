@@ -1,0 +1,132 @@
+#!/bin/bash
+# First boot of a CodePress agent server (ECS-optimized Amazon Linux 2023,
+# ARM64). Runs once per instance, including spares launched into the warm
+# pool; a spare started later keeps all of this through /etc/fstab.
+#
+# Auto Scaling holds each launch at a lifecycle hook (Warmed:Pending:Wait for a
+# spare, Pending:Wait when a spare starts or a server launches straight into
+# service) until codepress-ready.service, installed below, completes it. So a
+# spare is never stopped while this script still runs, and on every later boot
+# the server goes into service only once its volumes are mounted.
+set -euo pipefail
+exec > >(tee -a /var/log/codepress-user-data.log) 2>&1
+
+DATA_ROOT="${data_root}"
+# XFS labels are at most 12 characters.
+DATA_LABEL="codepress"
+
+# --- ECS agent -------------------------------------------------------------------
+# ECS_WARM_POOLS_CHECK keeps a spare from joining the cluster while it is
+# being prepared for the warm pool. Task roles work in bridge mode only, never
+# for host-network containers. Images are reused from the data volume.
+cat >> /etc/ecs/ecs.config <<'EOF'
+ECS_CLUSTER=${cluster_name}
+ECS_WARM_POOLS_CHECK=true
+ECS_ENABLE_TASK_IAM_ROLE=true
+ECS_ENABLE_TASK_IAM_ROLE_NETWORK_HOST=false
+ECS_ENABLE_AWSLOGS_EXECUTIONROLE_OVERRIDE=true
+ECS_IMAGE_PULL_BEHAVIOR=prefer-cached
+ECS_IMAGE_MINIMUM_CLEANUP_AGE=24h
+ECS_ENGINE_TASK_CLEANUP_WAIT_DURATION=30m
+ECS_RESERVED_MEMORY=512
+EOF
+
+# --- Data volume -----------------------------------------------------------------
+# The launch template attaches it as /dev/xvdb; on Nitro instances the udev
+# rules from amazon-ec2-utils link that name to its NVMe device.
+data_device=""
+for _ in $(seq 1 120); do
+  if [ -b /dev/xvdb ]; then
+    data_device="$(readlink -f /dev/xvdb)"
+    break
+  fi
+  sleep 1
+done
+if [ -z "$data_device" ]; then
+  echo "codepress: the data volume /dev/xvdb never appeared" >&2
+  exit 1
+fi
+
+if ! blkid "$data_device" >/dev/null 2>&1; then
+  mkfs.xfs -L "$DATA_LABEL" "$data_device"
+fi
+
+mkdir -p "$DATA_ROOT"
+if ! grep -q "LABEL=$DATA_LABEL" /etc/fstab; then
+  echo "LABEL=$DATA_LABEL $DATA_ROOT xfs defaults,noatime,nofail 0 2" >> /etc/fstab
+fi
+systemctl daemon-reload
+mountpoint -q "$DATA_ROOT" || mount "$DATA_ROOT"
+
+# The runner container runs as uid 1000 (node) and writes both folders.
+install -d -o 1000 -g 1000 -m 0755 "$DATA_ROOT/workspaces" "$DATA_ROOT/cache"
+install -d -o root -g root -m 0711 "$DATA_ROOT/docker"
+
+# --- Docker data root on the data volume -----------------------------------------
+# A bind mount over /var/lib/docker, so Docker's own configuration is untouched
+# and images, layers and containers live on the data volume.
+systemctl stop ecs.service docker.service docker.socket 2>/dev/null || true
+if [ -d /var/lib/docker ] && ! mountpoint -q /var/lib/docker; then
+  cp -a /var/lib/docker/. "$DATA_ROOT/docker/" 2>/dev/null || true
+  rm -rf /var/lib/docker
+fi
+mkdir -p /var/lib/docker
+if ! grep -q " /var/lib/docker none bind" /etc/fstab; then
+  echo "$DATA_ROOT/docker /var/lib/docker none bind,x-systemd.requires-mounts-for=$DATA_ROOT 0 0" >> /etc/fstab
+fi
+mkdir -p /etc/systemd/system/docker.service.d
+cat > /etc/systemd/system/docker.service.d/codepress-data.conf <<'EOF'
+[Unit]
+RequiresMountsFor=/var/lib/docker
+EOF
+systemctl daemon-reload
+mountpoint -q /var/lib/docker || mount /var/lib/docker
+
+systemctl start docker.service
+# ecs.service starts after this script (it is ordered after cloud-final); start
+# it here too in case it was already running when the script stopped it.
+systemctl start --no-block ecs.service
+
+# --- Ready signal, on this and every later boot ----------------------------------
+cat > /usr/local/sbin/codepress-ready <<'EOF'
+#!/bin/bash
+# Completes this server's launch lifecycle hook. An error here only delays the
+# server: Auto Scaling continues on its own when the hook times out.
+set -u
+imds="http://169.254.169.254/latest"
+token="$(curl -sS -m 5 -X PUT "$imds/api/token" -H "X-aws-ec2-metadata-token-ttl-seconds: 300")"
+instance_id="$(curl -sS -m 5 -H "X-aws-ec2-metadata-token: $token" "$imds/meta-data/instance-id")"
+region="$(curl -sS -m 5 -H "X-aws-ec2-metadata-token: $token" "$imds/meta-data/placement/region")"
+command -v aws >/dev/null 2>&1 || dnf install -y -q awscli-2 || true
+for attempt in 1 2 3 4 5 6; do
+  if aws autoscaling complete-lifecycle-action --region "$region" \
+    --auto-scaling-group-name "${asg_name}" --lifecycle-hook-name "${hook_name}" \
+    --lifecycle-action-result CONTINUE --instance-id "$instance_id"; then
+    echo "codepress: lifecycle hook completed (attempt $attempt)"
+    exit 0
+  fi
+  sleep 5
+done
+echo "codepress: could not complete the lifecycle hook; Auto Scaling continues at its timeout" >&2
+exit 0
+EOF
+chmod 0755 /usr/local/sbin/codepress-ready
+cat > /etc/systemd/system/codepress-ready.service <<'EOF'
+[Unit]
+Description=Tell Auto Scaling this CodePress agent server is ready
+Wants=network-online.target
+After=network-online.target docker.service
+RequiresMountsFor=/var/lib/codepress /var/lib/docker
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/codepress-ready
+StandardOutput=append:/var/log/codepress-ready.log
+StandardError=append:/var/log/codepress-ready.log
+
+[Install]
+WantedBy=multi-user.target
+EOF
+systemctl daemon-reload
+systemctl enable codepress-ready.service
+systemctl start codepress-ready.service
