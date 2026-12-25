@@ -26,7 +26,7 @@ provider "google" {
 }
 
 module "codepress_runners" {
-  source          = "github.com/quantfive/terraform-codepress-runner-pool//gcp?ref=v1.1.0"
+  source          = "github.com/quantfive/terraform-codepress-runner-pool//gcp?ref=v1.2.0"
   join_key_secret = "codepress-join-key"
   machine_type    = "n2-standard-8"
   max_servers     = 10

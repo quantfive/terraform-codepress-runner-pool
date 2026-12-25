@@ -11,6 +11,22 @@ To update, change `?ref=v<version>` in your module's `source`, then run
 version from your ECS cluster's `codepress:module-version` tag at its next
 check; you do not paste the connection again.
 
+## 1.2.0
+
+Optional. Your sessions keep running without it.
+
+- `aws-ecs`: each server now frees space on its data disk. Every five minutes a
+  job reads how full the disk is. From 80 % it removes Docker images that no
+  container uses and package caches that sessions lock. While no session runs,
+  it also removes Git clones and the other package caches. Sessions download all
+  of it again when they need it. Chat folders, Git checkouts and clones that may
+  hold unpushed work stay until the server is replaced, so the disk can still
+  fill. The job's log, `/var/log/codepress-disk-cleanup.log`, then says what it
+  kept and why; raise `disk_gb` or lower `max_server_lifetime_days`. New servers
+  get the job. A server that is running sessions when you apply the update does
+  not have it until that server is replaced.
+- `gcp`: nothing changes except its version number.
+
 ## 1.1.0
 
 Optional for `aws-ecs`: nothing in it changes except its version number.

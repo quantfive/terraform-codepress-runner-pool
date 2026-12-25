@@ -19,5 +19,5 @@ locals {
   # resource's codepress-module-version label and to the module_version
   # output, and listed in ../CHANGELOG.md. Every module in the repository
   # carries the same version; CI fails a release tag that does not match.
-  module_version = "1.1.0"
+  module_version = "1.2.0"
 }

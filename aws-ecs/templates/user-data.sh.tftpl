@@ -87,6 +87,40 @@ systemctl start docker.service
 # it here too in case it was already running when the script stopped it.
 systemctl start --no-block ecs.service
 
+# --- Disk cleanup, every five minutes on this and every later boot -----------------
+# scripts/disk-cleanup.py of this module.
+# A server without it still runs sessions, so an error here never stops this script.
+install_disk_cleanup() {
+  cat > /usr/local/sbin/codepress-disk-cleanup <<'DISK_CLEANUP' || return
+${disk_cleanup}DISK_CLEANUP
+  chmod 0755 /usr/local/sbin/codepress-disk-cleanup || return
+  cat > /etc/systemd/system/codepress-disk-cleanup.service <<'EOF' || return
+[Unit]
+Description=Free disk space on this CodePress agent server
+RequiresMountsFor=/var/lib/codepress
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/codepress-disk-cleanup
+Nice=19
+IOSchedulingClass=idle
+TimeoutStartSec=30min
+EOF
+  cat > /etc/systemd/system/codepress-disk-cleanup.timer <<'EOF' || return
+[Unit]
+Description=Free disk space on this CodePress agent server every five minutes
+
+[Timer]
+OnCalendar=*:0/5
+AccuracySec=30s
+
+[Install]
+WantedBy=timers.target
+EOF
+  systemctl daemon-reload && systemctl enable --now codepress-disk-cleanup.timer
+}
+install_disk_cleanup || echo "codepress: the disk cleanup could not be installed" >&2
+
 # --- Ready signal, on this and every later boot ----------------------------------
 cat > /usr/local/sbin/codepress-ready <<'EOF'
 #!/bin/bash

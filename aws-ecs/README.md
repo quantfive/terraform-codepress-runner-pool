@@ -8,7 +8,7 @@ running there are no servers running.
 
 ```hcl
 module "codepress_agents" {
-  source      = "github.com/quantfive/terraform-codepress-runner-pool//aws-ecs?ref=v1.1.0"
+  source      = "github.com/quantfive/terraform-codepress-runner-pool//aws-ecs?ref=v1.2.0"
   external_id = "cpx_..." # Settings > Computers > Your cloud
   subnet_ids  = ["subnet-aaaa", "subnet-bbbb"]
   max_servers = 4
@@ -104,6 +104,30 @@ let through after 5 minutes. To look inside one, apply with
 `enable_ssm = true` and open a Session Manager session to it. The script logs
 to `/var/log/codepress-user-data.log` and the ready step to
 `/var/log/codepress-ready.log`.
+
+## When the disk fills up
+
+A server's Docker images, Git clones, package caches and chats share its data
+disk. Every five minutes `codepress-disk-cleanup.timer` reads how full it is.
+From 80 % it removes what can be downloaded again, and it stops once the disk
+is under 65 %. This frees space, but the disk can still fill:
+
+| When | What it removes |
+| --- | --- |
+| A session runs on the server | Docker images that no container uses and that arrived more than 10 minutes ago; package caches that sessions lock while they install |
+| No session runs | Those, and Git clones and the other package caches (those of Yarn and Bun only once the organization has no checkout left) |
+| Never, until the server is replaced | Chat folders, Git checkouts, clones that may hold unpushed work (this includes a clone that a session pushed its own branch from), and the ECS agent's own images |
+
+Caches and clones go only after six hours without use, least recently used
+first. Whatever the job cannot check stays.
+
+The job logs to `/var/log/codepress-disk-cleanup.log` on the server: what it
+freed, and, when the disk is still over 65 %, how full it is, what it kept and
+why. If the disk still fills:
+
+- raise `disk_gb` (200 by default) for a larger data disk, or
+- lower `max_server_lifetime_days` (7 by default, 1 at the least). A new server
+  starts with an empty disk, so files that were only on the old one are gone.
 
 ## Updating
 

@@ -14,7 +14,13 @@ locals {
     data_root    = local.data_root
     asg_name     = var.name
     hook_name    = local.launch_hook_name
+    disk_cleanup = file("${path.module}/scripts/disk-cleanup.py")
   })
+
+  # cloud-init unpacks gzip itself. AWS counts the bytes before base64.
+  user_data_base64    = base64gzip(local.user_data)
+  user_data_bytes     = floor(length(trim(local.user_data_base64, "=")) * 6 / 8)
+  user_data_max_bytes = 16384
 }
 
 resource "aws_launch_template" "servers" {
@@ -23,7 +29,7 @@ resource "aws_launch_template" "servers" {
   image_id               = "resolve:ssm:${local.ami_parameter}"
   instance_type          = var.instance_type
   update_default_version = true
-  user_data              = base64encode(local.user_data)
+  user_data              = local.user_data_base64
 
   iam_instance_profile {
     arn = aws_iam_instance_profile.servers.arn
@@ -82,6 +88,13 @@ resource "aws_launch_template" "servers" {
   }
 
   tags = local.tags
+
+  lifecycle {
+    precondition {
+      condition     = local.user_data_bytes <= local.user_data_max_bytes
+      error_message = "The servers' start script is ${local.user_data_bytes} bytes after compression. AWS allows ${local.user_data_max_bytes}."
+    }
+  }
 }
 
 resource "aws_autoscaling_group" "this" {

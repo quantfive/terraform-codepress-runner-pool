@@ -15,7 +15,7 @@ locals {
   secret_id                = local.secret_parts[length(local.secret_parts) - 1]
   secret_name              = "projects/${local.secret_project}/secrets/${local.secret_id}"
 
-  # Label values allow no dots, so 1.1.0 is written 1-1-0.
+  # Label values allow no dots, so 1.2.0 is written 1-2-0.
   labels = merge(var.labels, {
     codepress-module         = "runner-pool-gcp"
     codepress-module-version = replace(local.module_version, ".", "-")

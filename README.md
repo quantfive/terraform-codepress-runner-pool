@@ -20,7 +20,7 @@ organization's external ID filled in:
 
 ```hcl
 module "codepress_agents" {
-  source      = "github.com/quantfive/terraform-codepress-runner-pool//aws-ecs?ref=v1.1.0"
+  source      = "github.com/quantfive/terraform-codepress-runner-pool//aws-ecs?ref=v1.2.0"
   external_id = "cpx_..."
   subnet_ids  = var.private_subnet_ids
   max_servers = 4
@@ -42,7 +42,7 @@ it in Secret Manager as `codepress-join-key`, then apply:
 
 ```hcl
 module "codepress_runners" {
-  source          = "github.com/quantfive/terraform-codepress-runner-pool//gcp?ref=v1.1.0"
+  source          = "github.com/quantfive/terraform-codepress-runner-pool//gcp?ref=v1.2.0"
   join_key_secret = "codepress-join-key"
   machine_type    = "n2-standard-8"
   max_servers     = 10
